@@ -1,6 +1,6 @@
 import { RotateCcw } from 'lucide-react';
 
-export type AppStep = 1 | 2 | 3 | 4 | 5;
+export type AppStep = 1 | 2 | 3 | 4 | 5 | 6;
 
 interface StepHeaderProps {
   currentStep: AppStep;
@@ -15,6 +15,7 @@ const STEPS: Array<{ id: AppStep; label: string }> = [
   { id: 3, label: '3. Storyboard' },
   { id: 4, label: '4. Video' },
   { id: 5, label: '5. Final' },
+  { id: 6, label: '6. Quiz' },
 ];
 
 export function StepHeader({

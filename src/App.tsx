@@ -5,6 +5,7 @@ import { StepHeader, type AppStep } from './components/StepHeader';
 import { StoryboardScreen } from './components/StoryboardScreen';
 import { VideoScreen } from './components/VideoScreen';
 import { FinalScreen } from './components/FinalScreen';
+import { QuizScreen } from './components/QuizScreen';
 import {
   DEFAULT_EXPRESSIONS,
   DEFAULT_SCENE,
@@ -96,7 +97,8 @@ export default function App() {
 
   const goToStep = (step: AppStep) => {
     setCurrentStep(step);
-    setMaxReachedStep((prev) => (step > prev ? step : prev));
+    const unlocked: AppStep = step === 5 ? 6 : step;
+    setMaxReachedStep((prev) => (unlocked > prev ? unlocked : prev));
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -337,6 +339,14 @@ export default function App() {
             voiceMode={voiceMode}
             onBack={() => goToStep(4)}
             onStartOver={handleResetSample}
+            onNextQuiz={() => goToStep(6)}
+          />
+        )}
+
+        {currentStep === 6 && (
+          <QuizScreen
+            expressions={expressions}
+            onBack={() => goToStep(5)}
           />
         )}
       </main>

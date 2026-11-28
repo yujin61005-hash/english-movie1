@@ -1,4 +1,4 @@
-import { ArrowLeft, CheckCircle2, FileText } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CheckCircle2, FileText } from 'lucide-react';
 import { FILM_CREDIT } from '../data/presets';
 import type {
   BeatAudioData,
@@ -16,6 +16,7 @@ interface FinalScreenProps {
   voiceMode: 'gemini' | 'browser';
   onBack: () => void;
   onStartOver: () => void;
+  onNextQuiz?: () => void;
 }
 
 export function FinalScreen({
@@ -26,6 +27,7 @@ export function FinalScreen({
   voiceMode,
   onBack,
   onStartOver,
+  onNextQuiz,
 }: FinalScreenProps) {
   const handleDownloadNotes = () => {
     const lines: string[] = [
@@ -159,7 +161,7 @@ export function FinalScreen({
         </div>
       </div>
 
-      <div className="mt-8 flex items-center justify-between">
+      <div className="mt-8 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-4">
         <button
           type="button"
           onClick={onBack}
@@ -168,6 +170,17 @@ export function FinalScreen({
           <ArrowLeft className="h-5 w-5" aria-hidden="true" />
           <span>Back to Video Clips</span>
         </button>
+
+        {onNextQuiz && (
+          <button
+            type="button"
+            onClick={onNextQuiz}
+            className="inline-flex min-h-[56px] items-center justify-center gap-3 rounded-2xl bg-[#265347] px-8 py-4 text-lg font-semibold text-white hover:bg-[#1E4339] transition-colors shadow-sm cursor-pointer"
+          >
+            <span>Next: Review Quiz</span>
+            <ArrowRight className="h-5 w-5" aria-hidden="true" />
+          </button>
+        )}
       </div>
     </section>
   );
