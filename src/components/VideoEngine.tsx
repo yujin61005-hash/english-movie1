@@ -2,6 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Download, Pause, Play, RotateCcw } from 'lucide-react';
 import { BEAT_ARTWORK, FILM_CREDIT } from '../data/presets';
 import type { BeatAudioData, StoryboardBeat, VisualStyle } from '../types';
+import {
+  generateCheerfulSoundtrackBuffer,
+  generatePanicSoundtrackBuffer,
+} from '../utils/soundtrack';
 import { buildWordSyncedSubtitles } from '../utils/storyboardUtils';
 
 interface VideoEngineProps {
@@ -136,6 +140,14 @@ export function VideoEngine({
     endSec: 30,
   });
   const fullAbortResolversRef = useRef<Array<() => void>>([]);
+  const bgMusicBuffersRef = useRef<{
+    panic: AudioBuffer;
+    cheerful: AudioBuffer;
+  } | null>(null);
+  const bgPanicSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const bgPanicGainRef = useRef<GainNode | null>(null);
+  const bgCheerfulSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const bgCheerfulGainRef = useRef<GainNode | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentSec, setCurrentSec] = useState(0);
@@ -224,6 +236,47 @@ export function VideoEngine({
     });
     activeSourcesRef.current = [];
   }, []);
+
+  const stopBgMusic = useCallback(() => {
+    [bgPanicSourceRef, bgCheerfulSourceRef].forEach((ref) => {
+      if (ref.current) {
+        try {
+          ref.current.stop();
+          ref.current.disconnect();
+        } catch {
+          // Already stopped
+        }
+        ref.current = null;
+      }
+    });
+    [bgPanicGainRef, bgCheerfulGainRef].forEach((ref) => {
+      if (ref.current) {
+        try {
+          ref.current.disconnect();
+        } catch {
+          // Ignore
+        }
+        ref.current = null;
+      }
+    });
+  }, []);
+
+  const ensureBgMusicBuffers = useCallback(async (sampleRate = 44100) => {
+    if (bgMusicBuffersRef.current) {
+      return bgMusicBuffersRef.current;
+    }
+    const [panic, cheerful] = await Promise.all([
+      generatePanicSoundtrackBuffer(sampleRate),
+      generateCheerfulSoundtrackBuffer(sampleRate),
+    ]);
+    bgMusicBuffersRef.current = { panic, cheerful };
+    return bgMusicBuffersRef.current;
+  }, []);
+
+  // Pre-render both urgent panic (Scenes 1-3) and cheerful twist (Scene 4) tracks once
+  useEffect(() => {
+    void ensureBgMusicBuffers(44100);
+  }, [ensureBgMusicBuffers]);
 
   const drawBeatArtwork = useCallback(
     (
@@ -504,9 +557,10 @@ export function VideoEngine({
     }
     isPlayingRef.current = false;
     stopAudioNodes();
+    stopBgMusic();
     stopSpeechTimers();
     setIsPlaying(false);
-  }, [stopAudioNodes, stopSpeechTimers]);
+  }, [stopAudioNodes, stopBgMusic, stopSpeechTimers]);
 
   useEffect(() => {
     return () => {
@@ -947,6 +1001,32 @@ export function VideoEngine({
     activeBeatIndexRef.current = 0;
     setActiveBeatIndex(0);
 
+    // Pre-fetch both soundtrack buffers and start urgent panic music ONCE for Scenes 1–3
+    let bgBuffers: { panic: AudioBuffer; cheerful: AudioBuffer } | null = null;
+    try {
+      bgBuffers = await ensureBgMusicBuffers(ctx.sampleRate);
+      if (playbackSessionRef.current !== sessionId || !isPlayingRef.current) {
+        return;
+      }
+      stopBgMusic();
+      const panicSource = ctx.createBufferSource();
+      panicSource.buffer = bgBuffers.panic;
+      panicSource.loop = true;
+
+      const panicGain = ctx.createGain();
+      panicGain.gain.setValueAtTime(0.001, ctx.currentTime);
+      panicGain.gain.linearRampToValueAtTime(0.25, ctx.currentTime + 0.25);
+
+      panicSource.connect(panicGain);
+      panicGain.connect(ctx.destination);
+      panicSource.start(ctx.currentTime);
+
+      bgPanicSourceRef.current = panicSource;
+      bgPanicGainRef.current = panicGain;
+    } catch {
+      // Continue playback even if soundtrack rendering fails
+    }
+
     for (let beatIdx = 0; beatIdx < beats.length; beatIdx++) {
       if (playbackSessionRef.current !== sessionId || !isPlayingRef.current) {
         return;
@@ -959,9 +1039,47 @@ export function VideoEngine({
       activeBeatIndexRef.current = beatIdx;
       setActiveBeatIndex(beatIdx);
 
-      // Strict lock: stop any prior Web Audio node before starting the next scene
+      // Strict lock: stop any prior dialogue node before starting the next scene (keeps bgMusic running continuously)
       stopAudioNodes();
       liveBrowserSubtitleRef.current = null;
+
+      // Smoothly but noticeably crossfade from urgent panic (Scenes 1–3) to bright cheerful music at Scene 4
+      if (beatIdx === beats.length - 1 && bgBuffers && !bgCheerfulSourceRef.current) {
+        const switchNow = ctx.currentTime;
+        if (bgPanicGainRef.current) {
+          bgPanicGainRef.current.gain.cancelScheduledValues(switchNow);
+          bgPanicGainRef.current.gain.setValueAtTime(
+            Math.max(0.001, bgPanicGainRef.current.gain.value),
+            switchNow,
+          );
+          bgPanicGainRef.current.gain.linearRampToValueAtTime(
+            0.0001,
+            switchNow + 0.36,
+          );
+        }
+        if (bgPanicSourceRef.current) {
+          try {
+            bgPanicSourceRef.current.stop(switchNow + 0.4);
+          } catch {
+            // Already stopped
+          }
+        }
+
+        const cheerfulSource = ctx.createBufferSource();
+        cheerfulSource.buffer = bgBuffers.cheerful;
+        cheerfulSource.loop = true;
+
+        const cheerfulGain = ctx.createGain();
+        cheerfulGain.gain.setValueAtTime(0.001, switchNow);
+        cheerfulGain.gain.linearRampToValueAtTime(0.26, switchNow + 0.22);
+
+        cheerfulSource.connect(cheerfulGain);
+        cheerfulGain.connect(ctx.destination);
+        cheerfulSource.start(switchNow);
+
+        bgCheerfulSourceRef.current = cheerfulSource;
+        bgCheerfulGainRef.current = cheerfulGain;
+      }
 
       const buffer =
         voiceMode === 'gemini' ? decodedBuffersRef.current[beat.id] : undefined;
@@ -1054,6 +1172,19 @@ export function VideoEngine({
               ? activeChunk.lines.slice(0, 2)
               : [];
 
+            const activeMusicGain =
+              beatIdx === beats.length - 1
+                ? bgCheerfulGainRef.current
+                : bgPanicGainRef.current;
+            if (activeMusicGain) {
+              const targetGain = subtitleLines.length > 0 ? 0.195 : 0.265;
+              activeMusicGain.gain.setTargetAtTime(
+                targetGain,
+                ctx.currentTime,
+                0.08,
+              );
+            }
+
             const transitionAlpha =
               prevBeat && sceneElapsed < 0.45
                 ? Math.min(1, sceneElapsed / 0.45)
@@ -1127,6 +1258,19 @@ export function VideoEngine({
                 ? liveBrowserSubtitleRef.current.lines
                 : [];
 
+            const activeMusicGain =
+              beatIdx === beats.length - 1
+                ? bgCheerfulGainRef.current
+                : bgPanicGainRef.current;
+            if (activeMusicGain) {
+              const targetGain = subtitleLines.length > 0 ? 0.195 : 0.265;
+              activeMusicGain.gain.setTargetAtTime(
+                targetGain,
+                ctx.currentTime,
+                0.08,
+              );
+            }
+
             const transitionAlpha =
               prevBeat && sceneElapsed < 0.45
                 ? Math.min(1, sceneElapsed / 0.45)
@@ -1164,8 +1308,10 @@ export function VideoEngine({
     beats,
     drawFrame,
     drawFullSceneFrame,
+    ensureBgMusicBuffers,
     speakBeatForFullVideo,
     stopAudioNodes,
+    stopBgMusic,
     stopPlayback,
     voiceMode,
   ]);
@@ -1245,6 +1391,61 @@ export function VideoEngine({
       recorder.start(250);
       await scheduleBeatAudio(0, totalDurationSec, streamDest);
 
+      // Mix panic music (Scenes 1–3) transitioning smoothly into cheerful music (Scene 4)
+      try {
+        const bgBuffers = await ensureBgMusicBuffers(ctx.sampleRate);
+        const exportNow = ctx.currentTime;
+        const scene4StartSec = beats[beats.length - 1]?.startSec ?? 23;
+        const musicVol = 0.22;
+
+        const panicSource = ctx.createBufferSource();
+        panicSource.buffer = bgBuffers.panic;
+        panicSource.loop = true;
+
+        const panicGain = ctx.createGain();
+        panicGain.gain.setValueAtTime(0.001, exportNow);
+        panicGain.gain.linearRampToValueAtTime(musicVol, exportNow + 0.25);
+        panicGain.gain.setValueAtTime(musicVol, exportNow + scene4StartSec);
+        panicGain.gain.linearRampToValueAtTime(
+          0.0001,
+          exportNow + scene4StartSec + 0.36,
+        );
+
+        panicSource.connect(panicGain);
+        panicGain.connect(streamDest);
+        panicSource.start(exportNow);
+        panicSource.stop(exportNow + scene4StartSec + 0.42);
+        bgPanicSourceRef.current = panicSource;
+        bgPanicGainRef.current = panicGain;
+
+        const cheerfulSource = ctx.createBufferSource();
+        cheerfulSource.buffer = bgBuffers.cheerful;
+        cheerfulSource.loop = true;
+
+        const cheerfulGain = ctx.createGain();
+        cheerfulGain.gain.setValueAtTime(0.001, exportNow + scene4StartSec);
+        cheerfulGain.gain.linearRampToValueAtTime(
+          musicVol + 0.015,
+          exportNow + scene4StartSec + 0.22,
+        );
+        cheerfulGain.gain.setValueAtTime(
+          musicVol + 0.015,
+          exportNow + Math.max(scene4StartSec + 0.5, exportTotalSec - 1.5),
+        );
+        cheerfulGain.gain.linearRampToValueAtTime(
+          0.0001,
+          exportNow + exportTotalSec,
+        );
+
+        cheerfulSource.connect(cheerfulGain);
+        cheerfulGain.connect(streamDest);
+        cheerfulSource.start(exportNow + scene4StartSec);
+        bgCheerfulSourceRef.current = cheerfulSource;
+        bgCheerfulGainRef.current = cheerfulGain;
+      } catch {
+        // Proceed with export if background score cannot be mixed
+      }
+
       const startMs = performance.now();
       await new Promise<void>((resolve) => {
         const renderLoop = (nowMs: number) => {
@@ -1261,6 +1462,7 @@ export function VideoEngine({
       });
 
       stopAudioNodes();
+      stopBgMusic();
       recorder.stop();
       const videoBlob = await recordingDone;
 
@@ -1284,6 +1486,8 @@ export function VideoEngine({
           : 'Could not export video in this browser.',
       );
     } finally {
+      stopAudioNodes();
+      stopBgMusic();
       isExportingRef.current = false;
       setIsExporting(false);
     }
